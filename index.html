@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="AI Biz Map">
+<meta name="theme-color" content="#F2F2F7">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<link rel="apple-touch-icon-precomposed" sizes="180x180" href="./apple-touch-icon.png">
+<title>AI Biz Map</title>
+<style>
+:root { --bg:#F2F2F7; --sf:#FFFFFF; --sec:#EFEFF4; --txt:#1C1C1E; --sub:#636366; --acc:#007AFF; --line:rgba(60,60,67,0.14); }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#000000; --sf:#1C1C1E; --sec:#2C2C2E; --txt:#F2F2F7; --sub:#AEAEB2; --acc:#0A84FF; --line:rgba(255,255,255,0.14); }
+}
+* { box-sizing:border-box; }
+body { margin:0; min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:20px; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans",sans-serif; }
+.card { width:100%; max-width:420px; background:var(--sf); border-radius:18px; padding:24px; }
+h1 { margin:0 0 8px; font-size:22px; line-height:1.3; }
+p { margin:0 0 18px; font-size:15px; color:var(--sub); line-height:1.6; }
+label { display:block; font-size:13px; font-weight:600; color:var(--sub); margin:12px 0 6px; }
+input { width:100%; min-height:44px; padding:10px 12px; border:0.5px solid var(--line); border-radius:10px; background:var(--sec); color:var(--txt); font-size:16px; }
+button { margin-top:18px; width:100%; min-height:46px; border:0; border-radius:12px; background:var(--acc); color:#FFF; font-size:15px; font-weight:600; cursor:pointer; }
+.msg { margin-top:12px; font-size:13px; color:#FF3B30; min-height:20px; }
+</style>
+</head>
+<body>
+<div class="card" id="bootCard">
+  <h1>AI Biz Map</h1>
+  <p id="bootDesc">接続先URLと合言葉を入力してください。</p>
+  <form id="cfgForm" style="display:none;">
+    <label for="inpUrl">接続先URL</label>
+    <input id="inpUrl" type="url" required placeholder="https://script.google.com/macros/s/.../exec">
+    <label for="inpToken">合言葉</label>
+    <input id="inpToken" type="password" required autocomplete="current-password" placeholder="合言葉を入力">
+    <button type="submit" id="btnConnect">接続して開始</button>
+    <div id="errMsg" class="msg"></div>
+  </form>
+</div>
+<script>
+(function () {
+  'use strict';
+  const CFG_KEY = 'aibizmap_api_cfg';
+  const BUNDLE_KEY = 'aibizmap_bundle_v1';
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(function () {});
+  }
+
+  function mountHtml(html, cfg, isOfflineCache) {
+    window.__BIZ_API_CONFIG__ = cfg;
+    window.__AIBIZMAP_OFFLINE_CACHE__ = !!isOfflineCache;
+    document.open();
+    document.write(html);
+    document.close();
+  }
+
+  async function fetchBundle(cfg) {
+    const url = cfg.endpoint + '?action=bundle&token=' + encodeURIComponent(cfg.token) + '&t=' + Date.now();
+    const res = await fetch(url, { method: 'GET', redirect: 'follow' });
+    const data = JSON.parse(await res.text());
+    if (!data || !data.ok || !data.bundle || !data.bundle.html) {
+      throw new Error((data && data.message) || 'LOAD_FAILED');
+    }
+    return data.bundle;
+  }
+
+  function showForm(prefill, msg) {
+    document.getElementById('cfgForm').style.display = 'block';
+    if (prefill && prefill.endpoint) document.getElementById('inpUrl').value = prefill.endpoint;
+    if (prefill && prefill.token) document.getElementById('inpToken').value = prefill.token;
+    if (msg) document.getElementById('errMsg').textContent = msg;
+  }
+
+  document.getElementById('cfgForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    const btn = document.getElementById('btnConnect');
+    const errEl = document.getElementById('errMsg');
+    btn.disabled = true;
+    errEl.textContent = '';
+    const cfg = {
+      endpoint: document.getElementById('inpUrl').value.trim(),
+      token: document.getElementById('inpToken').value.trim()
+    };
+    try {
+      const bundle = await fetchBundle(cfg);
+      localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+      localStorage.setItem(BUNDLE_KEY, JSON.stringify(bundle));
+      mountHtml(bundle.html, cfg, false);
+    } catch (err) {
+      btn.disabled = false;
+      errEl.textContent = err && err.message === 'AUTH_NOT_CONFIGURED'
+        ? '接続先で合言葉が未設定です。初期設定を確認してください。'
+        : '接続できませんでした。URLと合言葉を確認してください。';
+    }
+  });
+
+  (async function boot() {
+    let cfg = null;
+    try { cfg = JSON.parse(localStorage.getItem(CFG_KEY) || 'null'); } catch (_) {}
+    if (!cfg || !cfg.endpoint || !cfg.token) {
+      showForm(cfg, '');
+      return;
+    }
+    document.getElementById('bootDesc').textContent = '最新の画面を読み込んでいます...';
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem(BUNDLE_KEY) || 'null'); } catch (_) {}
+    try {
+      const latest = await fetchBundle(cfg);
+      localStorage.setItem(BUNDLE_KEY, JSON.stringify(latest));
+      mountHtml(latest.html, cfg, false);
+    } catch (_) {
+      if (cached && cached.html) {
+        mountHtml(cached.html, cfg, true);
+      } else {
+        showForm(cfg, '読み込みに失敗しました。接続設定を確認してください。');
+      }
+    }
+  })();
+})();
+</script>
+</body>
+</html>
